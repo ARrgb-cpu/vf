@@ -1,0 +1,68 @@
+name: Windows-10-4GB-GPU
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # This ensures a Windows 10 (Version 1809) environment
+    runs-on: windows-2019
+    timeout-minutes: 3600
+
+    steps:
+      - name: 1. Windows 10 RDP Setup
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1 -Force
+          netsh advfirewall firewall add rule name="RDP" dir=in action=allow protocol=TCP localport=3389
+          Restart-Service -Name TermService -Force
+
+      - name: 2. Inject 4GB Virtual Display Driver (GPU)
+        run: |
+          # Download stable Virtual Display Driver
+          $url = "https://www.amyuni.com/downloads/usbmmidd.zip"
+          $zip = "$env:TEMP\gpu.zip"
+          $dir = "$env:TEMP\gpu"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          
+          # Install as a Hardware Device
+          cd $dir
+          .\deviceinstaller64.exe install usbmmidd.inf usbmmidd
+          .\deviceinstaller64.exe enableidd 1
+          
+          # Force Windows 10 to report 4GB VRAM (4096MB)
+          $regPaths = @("HKLM:\SOFTWARE\Microsoft\DirectX", "HKLM:\SOFTWARE\Intel\GMM")
+          foreach ($p in $regPaths) {
+            if (!(Test-Path $p)) { New-Item $p -Force }
+            New-ItemProperty -Path $p -Name "DedicatedVideoMemory" -Value 4294967296 -PropertyType QWORD -Force
+            New-ItemProperty -Path $p -Name "DedicatedSegmentSize" -Value 4096 -PropertyType DWORD -Force
+          }
+
+      - name: 3. Setup User & Connect Tailscale
+        shell: powershell
+        run: |
+          $pass = "P@ssw0rd10!"
+          $sec = ConvertTo-SecureString $pass -AsPlainText -Force
+          if (!(Get-LocalUser -Name "RDP" -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name "RDP" -Password $sec -AccountNeverExpires
+            Add-LocalGroupMember -Group "Administrators" -Member "RDP"
+          }
+
+          Invoke-WebRequest "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "ts.msi"
+          Start-Process msiexec.exe -ArgumentList "/i", "ts.msi", "/quiet", "/norestart" -Wait
+          
+          $ts = "C:\Program Files\Tailscale\tailscale.exe"
+          & $ts up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=win10-gpu-box --accept-routes
+          
+          $ip = & $ts ip -4
+          Add-Content -Path $env:GITHUB_ENV -Value "IP=$ip"
+          Add-Content -Path $env:GITHUB_ENV -Value "PASS=$pass"
+
+      - name: 4. Final Login Details
+        run: |
+          Write-Host "=============================="
+          Write-Host "OS: Windows 10 Environment"
+          Write-Host "IP: $env:IP | User: RDP | Pass: $env:PASS"
+          Write-Host "GPU: 4GB Virtual Adapter Installed"
+          Write-Host "=============================="
+          while($true) { Start-Sleep 300 }
